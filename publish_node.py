@@ -17,6 +17,7 @@ from email.message import EmailMessage
 from dotenv import load_dotenv
 
 import config
+from cards import make_cards
 
 load_dotenv(".env")
 
@@ -44,11 +45,29 @@ def to_html(md: str) -> str:
     return "<div style='font-family:sans-serif;line-height:1.6'>" + "\n".join(out) + "</div>"
 
 
-def send_mail(subject: str, md: str) -> None:
+def cards_html(cards: list[dict]) -> str:
+    """카드 그림을 차례로 보여 주는 메일 본문. 카드 아래에 원문 링크를 단다."""
+    parts = ["<div style='font-family:sans-serif;max-width:540px;margin:auto'>"]
+    for k, c in enumerate(cards):
+        parts.append(f"<img src='cid:card{k}' width='540' style='display:block;width:100%;border-radius:12px;margin:18px 0 6px'>")
+        if c.get("link"):
+            parts.append(f"<div style='text-align:center'><a href='{html.escape(c['link'])}'>원문 보기 ▸</a></div>")
+    parts.append("<p style='color:#888;font-size:13px;margin-top:24px'>지원 자격은 반드시 공고문 원문에서 확인하세요.</p></div>")
+    return "\n".join(parts)
+
+
+def send_mail(subject: str, md: str, cards: list[dict] | None = None) -> None:
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = subject, os.environ["GMAIL_USER"], os.environ["MAIL_TO"]
     msg.set_content(md)
-    msg.add_alternative(to_html(md), subtype="html")
+    if cards:                                          # 카드뉴스: 본문에 그림을 직접 넣는다(cid)
+        msg.add_alternative(cards_html(cards), subtype="html")
+        body = msg.get_payload()[1]
+        for k, c in enumerate(cards):
+            with open(c["path"], "rb") as fp:
+                body.add_related(fp.read(), "image", "png", cid=f"<card{k}>")
+    else:
+        msg.add_alternative(to_html(md), subtype="html")
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
         s.login(os.environ["GMAIL_USER"].strip(), os.environ["GMAIL_APP_PASSWORD"].replace(" ", "").strip())
         s.send_message(msg)
@@ -94,6 +113,13 @@ def publish_node(state: dict) -> dict:
     log_path = os.path.join("output", f"select_log-{today}.csv")
     save_select_log(state.get("select_log", []), log_path)
     log = list(state.get("verify_log", [])) + [f"저장: {path}", f"선별 기록: {log_path}"]
+    cards = []
+    try:                                                # 카드를 못 만들어도 글 뉴스레터로 계속 보낸다
+        cards = make_cards(state, os.path.join("output", f"cards-{today}"))
+        log.append(f"카드 {len(cards)}장 만듦: output/cards-{today}/")
+    except Exception as ex:
+        errors.append(f"카드 만들기 실패: {type(ex).__name__} {ex}")
+        log.append("카드 만들기 실패 → 글 뉴스레터로 보냄")
 
     missing = [k for k in NEED if not os.getenv(k)]
     if not state.get("selected") and not state.get("watch") and not config.SEND_WHEN_EMPTY:
@@ -102,7 +128,7 @@ def publish_node(state: dict) -> dict:
         log.append("메일 안 보냄: 설정이 없어요 (" + ", ".join(missing) + ")")
     else:
         try:
-            send_mail(f"오늘의 창업 지원사업 공고 {today}", state["report"])
+            send_mail(f"오늘의 창업 지원사업 공고 {today}", state["report"], cards)
             log.append("메일 보냄")
         except Exception as ex:                        # 비밀 값이 에러에 섞이지 않게 종류만 적는다
             errors.append(f"발행 실패: {type(ex).__name__}")

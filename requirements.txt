@@ -4,3 +4,4 @@ feedparser
 openai
 jiter==0.10.0
 python-dotenv
+pillow
